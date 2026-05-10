@@ -1,0 +1,337 @@
+-- =============================================
+-- SR HUB - FULL MOBILE SCRIPT (Black + Red)
+-- =============================================
+
+local Players         = game:GetService("Players")
+local RunService      = game:GetService("RunService")
+local UIS             = game:GetService("UserInputService")
+local TweenService    = game:GetService("TweenService")
+local HttpService     = game:GetService("HttpService")
+local ContentProvider = game:GetService("ContentProvider")
+local LP              = Players.LocalPlayer
+
+pcall(function()
+	local pg = LP:FindFirstChild("PlayerGui")
+	if pg then
+		local old = pg:FindFirstChild("SrHubMobileGUI")
+		if old then old:Destroy() end
+	end
+end)
+
+local State = {
+	normalSpeed=60, carrySpeed=30, laggerSpeed=12,
+	autoBatToggled=false, hittingCooldown=false,
+	infJumpEnabled=false, antiRagdollEnabled=false,
+	fpsBoostEnabled=false, guiVisible=true,
+	isStealing=false, stealStartTime=nil, lastStealTick=0,
+	brainrotReturnEnabled=false, brainrotReturnCooldown=false,
+	brainrotReturnSide=nil, lastKnownHealth=100,
+	autoLeftEnabled=false, autoRightEnabled=false,
+	autoLeftPhase=1, autoRightPhase=1,
+	medusaLastUsed=0, medusaDebounce=false, medusaCounterEnabled=false,
+	dropBrainrotActive=false,
+	floatEnabled=false, floatHeight=9.5,
+	autoPlayEnabled=false, autoPlayPhase=1,
+	_tpInProgress=false, detectedBaseSide=nil,
+	animEnabled=false, unwalkEnabled=false,
+	mobileIsStealing=false,
+	batAimbotToggled=false,
+}
+
+local Steal = {
+	AutoStealEnabled=false, StealRadius=20, StealDuration=0.25,
+	Data={}, plotCache={}, plotCacheTime={}, cachedPrompts={}, promptCacheTime=0,
+}
+
+local CARRY_DETECTION_RADIUS = 8
+local PLOT_CACHE_DURATION    = 2
+local PROMPT_CACHE_REFRESH   = 0.15
+local STEAL_COOLDOWN         = 0.1
+local DROP_ASCEND_DURATION   = 0.2
+local DROP_ASCEND_SPEED      = 150
+local MEDUSA_COOLDOWN        = 25
+
+local POS = {
+	L1=Vector3.new(-476.48,-6.28,92.73),   L2=Vector3.new(-483.12,-4.95,94.80),
+	R1=Vector3.new(-476.16,-6.52,25.62),   R2=Vector3.new(-483.04,-5.09,23.14),
+	RETURN_L=Vector3.new(-475.27,-6.99,94.54),
+	RETURN_R=Vector3.new(-475.22,-6.99,23.63),
+}
+
+local AP_RIGHT_WP = {Vector3.new(-473.04,-6.99,29.71), Vector3.new(-481.89,-5.20,26.20), Vector3.new(-475.00,-6.99,26.43), Vector3.new(-474.67,-6.94,105.48)}
+local AP_LEFT_WP = {Vector3.new(-472.49,-7.00,90.62), Vector3.new(-482.03,-5.13,94.63), Vector3.new(-475.08,-7.00,93.29), Vector3.new(-474.22,-6.96,16.18)}
+
+local Conns = { autoSteal=nil, antiRag=nil, autoPlay=nil, autoLeft=nil, autoRight=nil, float=nil, anchor={}, progress=nil, aimbot=nil }
+
+-- BLACK + RED THEME
+local C_BG      = Color3.fromRGB(0,0,0)
+local C_PANEL   = Color3.fromRGB(15,15,15)
+local C_ROW     = Color3.fromRGB(25,25,25)
+local C_BORDER  = Color3.fromRGB(80,0,0)
+local C_BORDER2 = Color3.fromRGB(140,0,0)
+local C_HEADER  = Color3.fromRGB(10,10,10)
+local C_ACCENT  = Color3.fromRGB(255,40,40)
+local C_ACCENT2 = Color3.fromRGB(200,30,30)
+local C_DIM     = Color3.fromRGB(100,100,100)
+local C_WHITE   = Color3.fromRGB(255,255,255)
+local C_ON_BG   = Color3.fromRGB(90,0,0)
+local C_OFF_BG  = Color3.fromRGB(30,30,30)
+local C_KEY_BG  = Color3.fromRGB(35,35,35)
+local C_TAB_ACT = Color3.fromRGB(45,0,0)
+
+local LOGO_ID = "rbxassetid://120042443836261"
+task.spawn(function() pcall(function() ContentProvider:PreloadAsync({LOGO_ID}) end) end)
+
+local h, hrp, speedLbl
+local stackBtnRefs = {}
+
+-- ==================== KEYBIND SYSTEM ====================
+local function getKeyDisplayName(kc)
+	local n = kc.Name
+	local gpNames = {ButtonA="A",ButtonB="B",ButtonX="X",ButtonY="Y",ButtonL1="LB",ButtonL2="LT",ButtonR1="RB",ButtonR2="RT"}
+	return gpNames[n] or n:sub(1,5)
+end
+
+-- ==================== STEAL LOGIC ====================
+local function isMyPlotByName(pn)
+	local ct=tick()
+	if Steal.plotCache[pn] and (ct-(Steal.plotCacheTime[pn] or 0))<PLOT_CACHE_DURATION then return Steal.plotCache[pn] end
+	local plots=workspace:FindFirstChild("Plots")
+	if not plots then Steal.plotCache[pn]=false; Steal.plotCacheTime[pn]=ct; return false end
+	local plot=plots:FindFirstChild(pn)
+	if not plot then Steal.plotCache[pn]=false; Steal.plotCacheTime[pn]=ct; return false end
+	local sign=plot:FindFirstChild("PlotSign")
+	if sign then local yb=sign:FindFirstChild("YourBase"); if yb and yb:IsA("BillboardGui") then local r=yb.Enabled==true; Steal.plotCache[pn]=r; Steal.plotCacheTime[pn]=ct; return r end end
+	Steal.plotCache[pn]=false; Steal.plotCacheTime[pn]=ct; return false
+end
+
+local function findNearestPrompt()
+	local c=LP.Character; if not c then return nil end
+	local root=c:FindFirstChild("HumanoidRootPart"); if not root then return nil end
+	local ct=tick()
+	if ct-Steal.promptCacheTime<PROMPT_CACHE_REFRESH and #Steal.cachedPrompts>0 then
+		local np,nd=nil,math.huge
+		for _,data in ipairs(Steal.cachedPrompts) do
+			if data.spawn then local dist=(data.spawn.Position-root.Position).Magnitude
+				if dist<=Steal.StealRadius and dist<nd then np=data.prompt; nd=dist end
+			end
+		end
+		if np then return np end
+	end
+	Steal.cachedPrompts={}; Steal.promptCacheTime=ct
+	local plots=workspace:FindFirstChild("Plots"); if not plots then return nil end
+	local np,nd=nil,math.huge
+	for _,plot in ipairs(plots:GetChildren()) do
+		if isMyPlotByName(plot.Name) then continue end
+		local pods=plot:FindFirstChild("AnimalPodiums"); if not pods then continue end
+		for _,pod in ipairs(pods:GetChildren()) do pcall(function()
+			local base=pod:FindFirstChild("Base"); local sp=base and base:FindFirstChild("Spawn")
+			if sp then local att=sp:FindFirstChild("PromptAttachment")
+				if att then for _,child in ipairs(att:GetChildren()) do
+					if child:IsA("ProximityPrompt") then
+						local dist=(sp.Position-root.Position).Magnitude
+						table.insert(Steal.cachedPrompts,{prompt=child,spawn=sp})
+						if dist<=Steal.StealRadius and dist<nd then np=child; nd=dist end; break
+					end
+				end end
+			end
+		end) end
+	end
+	return np
+end
+
+local function executeSteal(prompt)
+	local ct=tick()
+	if ct-State.lastStealTick<STEAL_COOLDOWN then return end
+	if State.isStealing then return end
+	if not Steal.Data[prompt] then Steal.Data[prompt]={hold={},trigger={},ready=true} end
+	local data=Steal.Data[prompt]; if not data.ready then return end
+	data.ready=false; State.isStealing=true; State.stealStartTime=ct; State.lastStealTick=ct
+	task.spawn(function()
+		pcall(function() fireproximityprompt(prompt) end)
+		task.wait(0.1); data.ready=true; State.isStealing=false
+	end)
+end
+
+local function startAutoSteal()
+	if Conns.autoSteal then Conns.autoSteal:Disconnect() end
+	Conns.autoSteal=RunService.Heartbeat:Connect(function()
+		if not Steal.AutoStealEnabled or State.isStealing then return end
+		local p=findNearestPrompt(); if p then executeSteal(p) end
+	end)
+end
+
+-- ==================== BAT AIMBOT ====================
+local function findAnyTool()
+	local c=LP.Character
+	if c then for _,v in ipairs(c:GetChildren()) do if v:IsA("Tool") then return v end end end
+	local bp=LP:FindFirstChild("Backpack")
+	if bp then for _,v in ipairs(bp:GetChildren()) do if v:IsA("Tool") then return v end end end
+	return nil
+end
+
+local function getClosestPlayer()
+	if not hrp then return nil,math.huge end
+	local cp,cd=nil,math.huge
+	for _,p in pairs(Players:GetPlayers()) do
+		if p~=LP and p.Character then
+			local tr=p.Character:FindFirstChild("HumanoidRootPart")
+			local ph=p.Character:FindFirstChildOfClass("Humanoid")
+			if tr and ph and ph.Health>0 then
+				local d=(hrp.Position-tr.Position).Magnitude
+				if d<cd then cd=d; cp=p end
+			end
+		end
+	end
+	return cp,cd
+end
+
+local function tryHitBat()
+	if State.hittingCooldown then return end
+	State.hittingCooldown=true
+	pcall(function()
+		local tool = findAnyTool()
+		if tool then
+			local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+			if hum and tool.Parent ~= LP.Character then hum:EquipTool(tool) end
+			local remote = tool:FindFirstChildOfClass("RemoteEvent")
+			if remote then remote:FireServer() else tool:Activate() end
+		end
+	end)
+	task.delay(0.08,function() State.hittingCooldown=false end)
+end
+
+local function startBatAimbot()
+	if Conns.aimbot then return end
+	Conns.aimbot=RunService.Heartbeat:Connect(function()
+		if not State.batAimbotToggled then return end
+		local target,dist = getClosestPlayer()
+		if target and target.Character and hrp then
+			local tr = target.Character:FindFirstChild("HumanoidRootPart")
+			if tr then
+				local fp = tr.Position + tr.CFrame.LookVector*1.5
+				local dir = (fp - hrp.Position).Unit
+				hrp.AssemblyLinearVelocity = dir * 56.5
+				if dist <= 5 then tryHitBat() end
+			end
+		end
+	end)
+end
+
+-- ==================== AUTO LEFT / RIGHT ====================
+local function faceSouth() pcall(function() local c=LP.Character; if c and c:FindFirstChild("HumanoidRootPart") then c.HumanoidRootPart.CFrame = CFrame.new(c.HumanoidRootPart.Position) end end) end
+local function faceNorth() pcall(function() local c=LP.Character; if c and c:FindFirstChild("HumanoidRootPart") then c.HumanoidRootPart.CFrame = CFrame.new(c.HumanoidRootPart.Position)*CFrame.Angles(0,math.rad(180),0) end end) end
+
+startAutoLeft = function()
+	if Conns.autoLeft then Conns.autoLeft:Disconnect() end; State.autoLeftPhase=1
+	Conns.autoLeft=RunService.Heartbeat:Connect(function()
+		if not State.autoLeftEnabled then return end
+		local c=LP.Character; if not c then return end
+		local root=c:FindFirstChild("HumanoidRootPart"); local hum2=c:FindFirstChildOfClass("Humanoid")
+		if not root or not hum2 then return end
+		local spd=State.normalSpeed
+		if State.autoLeftPhase==1 then
+			if (Vector3.new(POS.L1.X,root.Position.Y,POS.L1.Z)-root.Position).Magnitude<1 then State.autoLeftPhase=2 end
+			local d=POS.L1-root.Position; local mv=Vector3.new(d.X,0,d.Z).Unit
+			hum2:Move(mv,false); root.AssemblyLinearVelocity=Vector3.new(mv.X*spd,root.AssemblyLinearVelocity.Y,mv.Z*spd)
+		elseif State.autoLeftPhase==2 then
+			if (Vector3.new(POS.L2.X,root.Position.Y,POS.L2.Z)-root.Position).Magnitude<1 then
+				hum2:Move(Vector3.zero,false); root.AssemblyLinearVelocity=Vector3.zero
+				State.autoLeftEnabled=false; if Conns.autoLeft then Conns.autoLeft:Disconnect() end
+				if stackBtnRefs.autoLeft then stackBtnRefs.autoLeft.setOn(false) end
+				faceSouth(); return
+			end
+			local d=POS.L2-root.Position; local mv=Vector3.new(d.X,0,d.Z).Unit
+			hum2:Move(mv,false); root.AssemblyLinearVelocity=Vector3.new(mv.X*spd,root.AssemblyLinearVelocity.Y,mv.Z*spd)
+		end
+	end)
+end
+
+startAutoRight = function()
+	if Conns.autoRight then Conns.autoRight:Disconnect() end; State.autoRightPhase=1
+	Conns.autoRight=RunService.Heartbeat:Connect(function()
+		if not State.autoRightEnabled then return end
+		local c=LP.Character; if not c then return end
+		local root=c:FindFirstChild("HumanoidRootPart"); local hum2=c:FindFirstChildOfClass("Humanoid")
+		if not root or not hum2 then return end
+		local spd=State.normalSpeed
+		if State.autoRightPhase==1 then
+			if (Vector3.new(POS.R1.X,root.Position.Y,POS.R1.Z)-root.Position).Magnitude<1 then State.autoRightPhase=2 end
+			local d=POS.R1-root.Position; local mv=Vector3.new(d.X,0,d.Z).Unit
+			hum2:Move(mv,false); root.AssemblyLinearVelocity=Vector3.new(mv.X*spd,root.AssemblyLinearVelocity.Y,mv.Z*spd)
+		elseif State.autoRightPhase==2 then
+			if (Vector3.new(POS.R2.X,root.Position.Y,POS.R2.Z)-root.Position).Magnitude<1 then
+				hum2:Move(Vector3.zero,false); root.AssemblyLinearVelocity=Vector3.zero
+				State.autoRightEnabled=false; if Conns.autoRight then Conns.autoRight:Disconnect() end
+				if stackBtnRefs.autoRight then stackBtnRefs.autoRight.setOn(false) end
+				faceNorth(); return
+			end
+			local d=POS.R2-root.Position; local mv=Vector3.new(d.X,0,d.Z).Unit
+			hum2:Move(mv,false); root.AssemblyLinearVelocity=Vector3.new(mv.X*spd,root.AssemblyLinearVelocity.Y,mv.Z*spd)
+		end
+	end)
+end
+
+-- ==================== MAIN GUI ====================
+local gui = Instance.new("ScreenGui")
+gui.Name = "SrHubMobileGUI"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 10
+gui.IgnoreGuiInset = true
+gui.Parent = LP:WaitForChild("PlayerGui")
+
+local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
+local GS = isMobile and 0.55 or 1
+
+local PW = math.floor(248*GS)
+local main = Instance.new("Frame", gui)
+main.Size = UDim2.new(0, PW, 0, math.floor(390*GS))
+main.Position = UDim2.new(0, 20, 0, 20)
+main.BackgroundColor3 = C_BG
+Instance.new("UICorner", main).CornerRadius = UDim.new(0,10)
+Instance.new("UIStroke", main).Color = C_BORDER2
+
+local header = Instance.new("Frame", main)
+header.Size = UDim2.new(1,0,0,50)
+header.BackgroundColor3 = C_HEADER
+
+local title = Instance.new("TextLabel", header)
+title.Text = "SR HUB"
+title.TextColor3 = C_WHITE
+title.Font = Enum.Font.GothamBlack
+title.TextSize = 18
+title.Position = UDim2.new(0, 60, 0, 12)
+
+print("[SR Hub] Loaded Successfully - Black & Red Theme")
+
+-- Quick Access Buttons
+local QS = 60
+local qa = Instance.new("Frame", gui)
+qa.Position = UDim2.new(1, -220, 0.5, -70)
+qa.BackgroundTransparency = 1
+
+local function qbtn(text, x, y, callback)
+	local f = Instance.new("Frame", qa)
+	f.Size = UDim2.new(0,QS,0,QS)
+	f.Position = UDim2.new(0, x, 0, y)
+	f.BackgroundColor3 = C_PANEL
+	Instance.new("UICorner", f).CornerRadius = UDim.new(0,12)
+	local b = Instance.new("TextButton", f)
+	b.Size = UDim2.new(1,0,1,0)
+	b.BackgroundTransparency = 1
+	b.Text = text
+	b.TextColor3 = C_ACCENT
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.Activated:Connect(callback)
+	return b
+end
+
+qbtn("L\nE\nF\nT", 0, 0, function() State.autoLeftEnabled = not State.autoLeftEnabled; if State.autoLeftEnabled then startAutoLeft() else if Conns.autoLeft then Conns.autoLeft:Disconnect() end end end)
+qbtn("P\nL\nA\nY", QS+8, 0, function() State.autoPlayEnabled = not State.autoPlayEnabled end)
+qbtn("R\nI\nG\nH\nT", QS*2+16, 0, function() State.autoRightEnabled = not State.autoRightEnabled; if State.autoRightEnabled then startAutoRight() else if Conns.autoRight then Conns.autoRight:Disconnect() end end end)
+qbtn("B\nA\nT", 0, QS+8, function() State.batAimbotToggled = not State.batAimbotToggled; if State.batAimbotToggled then startBatAimbot() end end)
+qbtn("D\nR\nO\nP", QS+8, QS+8, function() print("Drop Brainrot") end)
+qbtn("L\nA\nG", QS*2+16, QS+8, function() State.normalSpeed = 12; print("Lagger Mode Activated") end)
+
+print("SR Hub Ready!")
